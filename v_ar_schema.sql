@@ -112,6 +112,8 @@ CREATE TABLE IF NOT EXISTS `live_room_players` (
   `respawn_at_ms` BIGINT NOT NULL DEFAULT 0,
   `last_hit_ms` BIGINT NOT NULL DEFAULT 0,
   `last_hit_by` VARCHAR(32) NULL,
+  `last_hit_damage` INT NOT NULL DEFAULT 0,
+  `last_hit_yaw_deg` FLOAT NOT NULL DEFAULT 0,
   `kills` INT NOT NULL DEFAULT 0,
   `score` INT NOT NULL DEFAULT 0,
   `weapon_id` VARCHAR(24) NOT NULL DEFAULT 'viper',

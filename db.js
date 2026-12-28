@@ -198,6 +198,8 @@ async function initSchema() {
       respawn_at_ms BIGINT NOT NULL DEFAULT 0,
       last_hit_ms BIGINT NOT NULL DEFAULT 0,
       last_hit_by VARCHAR(32) NULL,
+      last_hit_damage INT NOT NULL DEFAULT 0,
+      last_hit_yaw_deg FLOAT NOT NULL DEFAULT 0,
       kills INT NOT NULL DEFAULT 0,
       score INT NOT NULL DEFAULT 0,
       weapon_id VARCHAR(24) NOT NULL DEFAULT 'viper',
@@ -220,6 +222,12 @@ async function initSchema() {
   }
   if (!lrpNames.has('last_hit_by')) {
     await pool.query(`ALTER TABLE live_room_players ADD COLUMN last_hit_by VARCHAR(32) NULL AFTER last_hit_ms`);
+  }
+  if (!lrpNames.has('last_hit_damage')) {
+    await pool.query(`ALTER TABLE live_room_players ADD COLUMN last_hit_damage INT NOT NULL DEFAULT 0 AFTER last_hit_by`);
+  }
+  if (!lrpNames.has('last_hit_yaw_deg')) {
+    await pool.query(`ALTER TABLE live_room_players ADD COLUMN last_hit_yaw_deg FLOAT NOT NULL DEFAULT 0 AFTER last_hit_damage`);
   }
   await pool.query(`ALTER TABLE live_room_players MODIFY COLUMN hp INT NOT NULL DEFAULT 100`);
 }

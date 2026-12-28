@@ -320,6 +320,8 @@ async function fetchRoomPayload(roomId) {
       respawning: hpVal <= 0,
       last_hit_ms: Number(p.last_hit_ms || 0),
       last_hit_by: p.last_hit_by || '',
+      last_hit_damage: Number(p.last_hit_damage || 0),
+      last_hit_yaw_deg: Number(p.last_hit_yaw_deg || 0),
       kills: Number(p.kills),
       score: sc,
       weapon_id: p.weapon_id,
@@ -853,7 +855,7 @@ app.post('/api/rooms/:roomId/action', async (req, res) => {
         [cdEnd, roomId]
       );
       await pool.query(
-        'UPDATE live_room_players SET score=0, kills=0, deaths=0, hp=100, respawn_at_ms=0, last_hit_ms=0, last_hit_by=NULL WHERE room_id=?',
+        'UPDATE live_room_players SET score=0, kills=0, deaths=0, hp=100, respawn_at_ms=0, last_hit_ms=0, last_hit_by=NULL, last_hit_damage=0, last_hit_yaw_deg=0 WHERE room_id=?',
         [roomId]
       );
     } else if (op === 'hit') {
@@ -861,6 +863,8 @@ app.post('/api/rooms/:roomId/action', async (req, res) => {
       if (room.status === 'IN_MATCH') {
         const targetId = String(req.body.target_player_id || '');
         const dmg = Math.max(1, Math.min(45, Math.floor(Number(req.body.damage || 20))));
+        const hasYaw = req.body.attacker_yaw_deg !== undefined && req.body.attacker_yaw_deg !== null && Number.isFinite(Number(req.body.attacker_yaw_deg));
+        const attYaw = hasYaw ? Number(req.body.attacker_yaw_deg) : 9999;
         const now = Date.now();
         const [[attacker]] = await pool.query(
           'SELECT * FROM live_room_players WHERE room_id=? AND player_id=? LIMIT 1',
@@ -880,8 +884,8 @@ app.post('/api/rooms/:roomId/action', async (req, res) => {
           const newHp = Math.max(0, Number(victim.hp) - dmg);
           if (newHp === 0) {
             await pool.query(
-              'UPDATE live_room_players SET hp=0, deaths=deaths+1, respawn_at_ms=0, last_hit_ms=?, last_hit_by=? WHERE id=?',
-              [now, attacker.name, victim.id]
+              'UPDATE live_room_players SET hp=0, deaths=deaths+1, respawn_at_ms=0, last_hit_ms=?, last_hit_by=?, last_hit_damage=?, last_hit_yaw_deg=? WHERE id=?',
+              [now, attacker.name, dmg, attYaw, victim.id]
             );
             await pool.query(
               'UPDATE live_room_players SET kills=kills+1, score=score+100 WHERE id=?',
@@ -893,8 +897,8 @@ app.post('/api/rooms/:roomId/action', async (req, res) => {
             );
           } else {
             await pool.query(
-              'UPDATE live_room_players SET hp=?, last_hit_ms=?, last_hit_by=? WHERE id=?',
-              [newHp, now, attacker.name, victim.id]
+              'UPDATE live_room_players SET hp=?, last_hit_ms=?, last_hit_by=?, last_hit_damage=?, last_hit_yaw_deg=? WHERE id=?',
+              [newHp, now, attacker.name, dmg, attYaw, victim.id]
             );
           }
         }
@@ -913,7 +917,7 @@ app.post('/api/rooms/:roomId/action', async (req, res) => {
         [roomId]
       );
       await pool.query(
-        'UPDATE live_room_players SET score=0, kills=0, deaths=0, hp=100, respawn_at_ms=0, last_hit_ms=0, last_hit_by=NULL WHERE room_id=?',
+        'UPDATE live_room_players SET score=0, kills=0, deaths=0, hp=100, respawn_at_ms=0, last_hit_ms=0, last_hit_by=NULL, last_hit_damage=0, last_hit_yaw_deg=0 WHERE room_id=?',
         [roomId]
       );
     } else if (op === 'leave') {
