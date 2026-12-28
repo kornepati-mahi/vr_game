@@ -298,12 +298,26 @@ async function fetchRoomPayload(roomId) {
     'SELECT * FROM live_room_players WHERE room_id = ? ORDER BY id ASC',
     [roomId]
   );
+
+  // Auto-respawn eliminated players at 100 HP after 2.5s cooldown
+  for (const p of pRows) {
+    if (Number(p.hp) <= 0 && Number(p.respawn_at_ms || 0) > 0 && now >= Number(p.respawn_at_ms)) {
+      await pool.query(
+        'UPDATE live_room_players SET hp=100, respawn_at_ms=0 WHERE id=?',
+        [p.id]
+      );
+      p.hp = 100;
+      p.respawn_at_ms = 0;
+    }
+  }
+
   let blueScore = 0;
   let redScore = 0;
   const players = pRows.map((p) => {
     const sc = Number(p.score);
     if (p.team === 'BLUE') blueScore += sc;
     else redScore += sc;
+    const hpVal = Math.max(0, Math.min(100, Number(p.hp)));
     return {
       id: p.player_id,
       user_id: p.user_id ? Number(p.user_id) : null,
@@ -312,7 +326,11 @@ async function fetchRoomPayload(roomId) {
       is_host: Boolean(p.is_host),
       is_bot: Boolean(p.is_bot),
       ready: Boolean(p.ready),
-      hp: Number(p.hp),
+      hp: hpVal,
+      deaths: Number(p.deaths || 0),
+      respawning: hpVal <= 0,
+      last_hit_ms: Number(p.last_hit_ms || 0),
+      last_hit_by: p.last_hit_by || '',
       kills: Number(p.kills),
       score: sc,
       weapon_id: p.weapon_id,
@@ -691,7 +709,7 @@ app.post('/api/rooms/create', async (req, res) => {
     const blueCode = kind === 'ONE_VS_ONE' ? `V${roomId}` : `B${roomId}`;
     const redCode = kind === 'ONE_VS_ONE' ? `V${roomId}` : `R${roomId}`;
     const dur = kind === 'ONE_VS_ONE' ? 90 : 120;
-    const target = kind === 'ONE_VS_ONE' ? 1500 : 3000;
+    const target = kind === 'ONE_VS_ONE' ? 1000 : 2000;
     const msg =
       kind === 'ONE_VS_ONE'
         ? `Waiting for opponent · ${redCode}`
@@ -705,8 +723,8 @@ app.post('/api/rooms/create', async (req, res) => {
     );
     await pool.query(
       `INSERT INTO live_room_players
-        (room_id, player_id, user_id, name, team, is_host, is_bot, ready, weapon_id)
-       VALUES (?, ?, ?, ?, 'BLUE', 1, 0, 1, ?)`,
+        (room_id, player_id, user_id, name, team, is_host, is_bot, ready, hp, weapon_id)
+       VALUES (?, ?, ?, ?, 'BLUE', 1, 0, 1, 100, ?)`,
       [roomId, playerId, user ? user.id : null, name, weaponId]
     );
 
@@ -748,9 +766,9 @@ app.post('/api/rooms/join', async (req, res) => {
 
     await pool.query(
       `INSERT INTO live_room_players
-        (room_id, player_id, user_id, name, team, is_host, is_bot, ready, weapon_id)
-       VALUES (?, ?, ?, ?, ?, 0, 0, 1, ?)
-       ON DUPLICATE KEY UPDATE name=VALUES(name), team=VALUES(team), weapon_id=VALUES(weapon_id), ready=1`,
+        (room_id, player_id, user_id, name, team, is_host, is_bot, ready, hp, weapon_id)
+       VALUES (?, ?, ?, ?, ?, 0, 0, 1, 100, ?)
+       ON DUPLICATE KEY UPDATE name=VALUES(name), team=VALUES(team), weapon_id=VALUES(weapon_id), hp=100, ready=1`,
       [roomId, playerId, user ? user.id : null, name, team, weaponId]
     );
     await pool.query('UPDATE live_rooms SET status_message=? WHERE room_id=?', [`${name} joined ${team}!`, roomId]);
@@ -809,8 +827,8 @@ app.post('/api/rooms/:roomId/action', async (req, res) => {
           const bid = `bot_${crypto.randomBytes(3).toString('hex')}`;
           await pool.query(
             `INSERT INTO live_room_players
-              (room_id, player_id, name, team, is_host, is_bot, ready, weapon_id)
-             VALUES (?, ?, ?, ?, 0, 1, 1, 'viper')`,
+              (room_id, player_id, name, team, is_host, is_bot, ready, hp, weapon_id)
+             VALUES (?, ?, ?, ?, 0, 1, 1, 100, 'viper')`,
             [roomId, bid, bName, t]
           );
           cur++;
@@ -823,26 +841,71 @@ app.post('/api/rooms/:roomId/action', async (req, res) => {
         `UPDATE live_rooms SET status='COUNTDOWN', countdown_ends_ms=?, history_saved=0, winner_side=NULL, status_message='Starting...' WHERE room_id=?`,
         [cdEnd, roomId]
       );
-      await pool.query('UPDATE live_room_players SET score=0, kills=0, hp=500 WHERE room_id=?', [roomId]);
+      await pool.query(
+        'UPDATE live_room_players SET score=0, kills=0, deaths=0, hp=100, respawn_at_ms=0, last_hit_ms=0, last_hit_by=NULL WHERE room_id=?',
+        [roomId]
+      );
+    } else if (op === 'hit') {
+      // Authoritative 100-HP Player-vs-Player damage & elimination!
+      if (room.status === 'IN_MATCH') {
+        const targetId = String(req.body.target_player_id || '');
+        const dmg = Math.max(1, Math.min(45, Math.floor(Number(req.body.damage || 20))));
+        const now = Date.now();
+        const [[attacker]] = await pool.query(
+          'SELECT * FROM live_room_players WHERE room_id=? AND player_id=? LIMIT 1',
+          [roomId, playerId]
+        );
+        const [[victim]] = await pool.query(
+          'SELECT * FROM live_room_players WHERE room_id=? AND player_id=? LIMIT 1',
+          [roomId, targetId]
+        );
+        if (
+          attacker &&
+          victim &&
+          attacker.team !== victim.team &&
+          Number(victim.hp) > 0 &&
+          (Number(victim.respawn_at_ms || 0) === 0 || now >= Number(victim.respawn_at_ms))
+        ) {
+          const newHp = Math.max(0, Number(victim.hp) - dmg);
+          if (newHp === 0) {
+            const respawnAt = now + 2500;
+            await pool.query(
+              'UPDATE live_room_players SET hp=0, deaths=deaths+1, respawn_at_ms=?, last_hit_ms=?, last_hit_by=? WHERE id=?',
+              [respawnAt, now, attacker.name, victim.id]
+            );
+            await pool.query(
+              'UPDATE live_room_players SET kills=kills+1, score=score+100 WHERE id=?',
+              [attacker.id]
+            );
+            await pool.query(
+              'UPDATE live_rooms SET status_message=? WHERE room_id=?',
+              [`${attacker.name} eliminated ${victim.name}!`, roomId]
+            );
+          } else {
+            await pool.query(
+              'UPDATE live_room_players SET hp=?, last_hit_ms=?, last_hit_by=? WHERE id=?',
+              [newHp, now, attacker.name, victim.id]
+            );
+          }
+        }
+      }
     } else if (op === 'score') {
       const sd = Math.max(0, Number(req.body.score_delta || 0));
       const kd = Math.max(0, Number(req.body.kills_delta || 0));
-      const hp = Math.max(0, Number(req.body.hp || 500));
+      const hp = Math.max(0, Math.min(100, Number(req.body.hp || 100)));
       await pool.query(
         'UPDATE live_room_players SET score=score+?, kills=kills+?, hp=? WHERE room_id=? AND player_id=?',
         [sd, kd, hp, roomId, playerId]
-      );
-      // Light bot activity for solo testing inside 1v1 / 3v3
-      await pool.query(
-        'UPDATE live_room_players SET score=score+100, kills=kills+1 WHERE room_id=? AND is_bot=1 AND RAND() < 0.28',
-        [roomId]
       );
     } else if (op === 'rematch') {
       await pool.query(
         `UPDATE live_rooms SET status='LOBBY', countdown_ends_ms=0, match_ends_ms=0, history_saved=0, winner_side=NULL, status_message='Ready for rematch!' WHERE room_id=?`,
         [roomId]
       );
-      await pool.query('UPDATE live_room_players SET score=0, kills=0, hp=500 WHERE room_id=?', [roomId]);
+      await pool.query(
+        'UPDATE live_room_players SET score=0, kills=0, deaths=0, hp=100, respawn_at_ms=0, last_hit_ms=0, last_hit_by=NULL WHERE room_id=?',
+        [roomId]
+      );
     } else if (op === 'leave') {
       await pool.query('DELETE FROM live_room_players WHERE room_id=? AND player_id=?', [roomId, playerId]);
       if (room.host_player_id === playerId) {

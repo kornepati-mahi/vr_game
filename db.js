@@ -192,7 +192,11 @@ async function initSchema() {
       is_host TINYINT(1) NOT NULL DEFAULT 0,
       is_bot TINYINT(1) NOT NULL DEFAULT 0,
       ready TINYINT(1) NOT NULL DEFAULT 1,
-      hp INT NOT NULL DEFAULT 500,
+      hp INT NOT NULL DEFAULT 100,
+      deaths INT NOT NULL DEFAULT 0,
+      respawn_at_ms BIGINT NOT NULL DEFAULT 0,
+      last_hit_ms BIGINT NOT NULL DEFAULT 0,
+      last_hit_by VARCHAR(32) NULL,
       kills INT NOT NULL DEFAULT 0,
       score INT NOT NULL DEFAULT 0,
       weapon_id VARCHAR(24) NOT NULL DEFAULT 'viper',
@@ -200,6 +204,23 @@ async function initSchema() {
       CONSTRAINT fk_lrp_room FOREIGN KEY (room_id) REFERENCES live_rooms(room_id) ON DELETE CASCADE
     ) ENGINE=InnoDB
   `);
+
+  // Safe PvP 100-HP migrations for existing Railway / XAMPP databases
+  const [lrpCols] = await pool.query(`SHOW COLUMNS FROM live_room_players`);
+  const lrpNames = new Set(lrpCols.map((c) => c.Field));
+  if (!lrpNames.has('deaths')) {
+    await pool.query(`ALTER TABLE live_room_players ADD COLUMN deaths INT NOT NULL DEFAULT 0 AFTER hp`);
+  }
+  if (!lrpNames.has('respawn_at_ms')) {
+    await pool.query(`ALTER TABLE live_room_players ADD COLUMN respawn_at_ms BIGINT NOT NULL DEFAULT 0 AFTER deaths`);
+  }
+  if (!lrpNames.has('last_hit_ms')) {
+    await pool.query(`ALTER TABLE live_room_players ADD COLUMN last_hit_ms BIGINT NOT NULL DEFAULT 0 AFTER respawn_at_ms`);
+  }
+  if (!lrpNames.has('last_hit_by')) {
+    await pool.query(`ALTER TABLE live_room_players ADD COLUMN last_hit_by VARCHAR(32) NULL AFTER last_hit_ms`);
+  }
+  await pool.query(`ALTER TABLE live_room_players MODIFY COLUMN hp INT NOT NULL DEFAULT 100`);
 }
 
 module.exports = {
