@@ -9,6 +9,178 @@ const { pool, initSchema, dbConfig } = require('./db');
 const PORT = Number(process.env.PORT || 3000);
 const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
+// Authoritative V_AR coin economy rules (matched 1:1 with the 4 enemy sprites + modes)
+const COIN_RULES = {
+  enemies: {
+    quad_drone: 5, // Normal quadcopter scout drone (ar_combat_drone.png)
+    hover_bot: 6,  // Hover bot with twin red laser pods & purple lightning (enemy_hover_bot.png)
+    mech_drone: 8, // White/red heavy mech drone (enemy_mech_drone.png)
+    alien: 10,     // Cyber alien (enemy_alien.png)
+    ufo: 10,       // Plasma UFO (enemy_ufo.png)
+  },
+  default_per_kill: 5,
+  one_vs_one_win: 100,
+  team_win: 200,
+};
+
+function sanitizeEnemyKills(raw) {
+  const out = {};
+  if (!raw || typeof raw !== 'object') return out;
+  for (const key of Object.keys(COIN_RULES.enemies)) {
+    const val = Math.floor(Number(raw[key] || 0));
+    if (val > 0) out[key] = Math.min(val, 5000);
+  }
+  return out;
+}
+
+function computeCoinsFromMatch({ filterKey, outcome, enemyKills, killsGain }) {
+  const clean = sanitizeEnemyKills(enemyKills);
+  const breakdownKeys = Object.keys(clean);
+  let totalKillsFromMap = 0;
+  let killCoins = 0;
+
+  if (breakdownKeys.length > 0) {
+    for (const key of breakdownKeys) {
+      totalKillsFromMap += clean[key];
+      killCoins += clean[key] * COIN_RULES.enemies[key];
+    }
+    const extraKills = Math.max(0, Math.floor(Number(killsGain || 0)) - totalKillsFromMap);
+    if (extraKills > 0) killCoins += extraKills * COIN_RULES.default_per_kill;
+  } else {
+    killCoins = Math.max(0, Math.floor(Number(killsGain || 0))) * COIN_RULES.default_per_kill;
+  }
+
+  let winBonus = 0;
+  if (outcome === 'VICTORY') {
+    if (filterKey === '1V1') winBonus = COIN_RULES.one_vs_one_win;
+    else if (filterKey === 'TEAM') winBonus = COIN_RULES.team_win;
+  }
+
+  return {
+    cleanEnemyKills: clean,
+    totalKills: Math.max(totalKillsFromMap, Math.max(0, Math.floor(Number(killsGain || 0)))),
+    killCoins,
+    winBonus,
+    totalCoins: killCoins + winBonus,
+  };
+}
+
+function parseEnemyKillsJson(raw) {
+  if (!raw) return {};
+  try {
+    return sanitizeEnemyKills(JSON.parse(raw));
+  } catch (_) {
+    return {};
+  }
+}
+
+async function recordMatchForUser(uid, body) {
+  const rawCid = String(body.client_match_id || '').trim().slice(0, 80);
+  const clientMatchId = rawCid || null;
+  const modeLabel = String(body.mode_label || 'SOLO').toUpperCase().slice(0, 24);
+  const rawFilter = String(body.filter_key || 'SOLO').toUpperCase();
+  const filterKey = ['SOLO', '1V1', 'TEAM'].includes(rawFilter) ? rawFilter : 'SOLO';
+  const title = String(body.title || 'MATCH').slice(0, 120);
+  const blueLabel = String(body.blue_label || 'YOU').slice(0, 64);
+  const redLabel = String(body.red_label || 'AI').slice(0, 64);
+  const blueScore = Math.max(0, Math.floor(Number(body.blue_score || 0)));
+  const redScore = Math.max(0, Math.floor(Number(body.red_score || 0)));
+  const outcome = String(body.outcome || 'PLAYED').toUpperCase().slice(0, 16);
+  const details = String(body.player_details || '').slice(0, 1000);
+  const scoreGain = Math.max(0, Math.floor(Number(body.score_gain || 0)));
+  const wave = Math.max(0, Math.floor(Number(body.wave_reached || 0)));
+  const playedAtMsRaw = Number(body.played_at_ms || 0);
+  const createdAt =
+    playedAtMsRaw > 1_500_000_000_000 && playedAtMsRaw < Date.now() + 86_400_000
+      ? new Date(playedAtMsRaw)
+      : new Date();
+
+  const calc = computeCoinsFromMatch({
+    filterKey,
+    outcome,
+    enemyKills: body.enemy_kills,
+    killsGain: body.kills_gain,
+  });
+
+  if (clientMatchId) {
+    const [existing] = await pool.query(
+      'SELECT id, coins_earned FROM match_history WHERE client_match_id = ? LIMIT 1',
+      [clientMatchId]
+    );
+    if (existing.length > 0) {
+      return {
+        duplicate: true,
+        coins_awarded: 0,
+        win_bonus: 0,
+        kill_coins: 0,
+        client_match_id: clientMatchId,
+      };
+    }
+  }
+
+  const enemyKillsJson = Object.keys(calc.cleanEnemyKills).length > 0
+    ? JSON.stringify(calc.cleanEnemyKills)
+    : null;
+
+  try {
+    await pool.query(
+      `INSERT INTO match_history
+        (client_match_id, mode_label, filter_key, title, blue_label, red_label,
+         blue_score, red_score, outcome, coins_earned, enemy_kills_json, player_details, user_id, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        clientMatchId,
+        modeLabel,
+        filterKey,
+        title,
+        blueLabel,
+        redLabel,
+        blueScore,
+        redScore,
+        outcome,
+        calc.totalCoins,
+        enemyKillsJson,
+        details,
+        uid,
+        createdAt,
+      ]
+    );
+  } catch (err) {
+    if (err && err.code === 'ER_DUP_ENTRY' && clientMatchId) {
+      return {
+        duplicate: true,
+        coins_awarded: 0,
+        win_bonus: 0,
+        kill_coins: 0,
+        client_match_id: clientMatchId,
+      };
+    }
+    throw err;
+  }
+
+  if (uid !== null) {
+    await pool.query(
+      `UPDATE users
+       SET total_score = total_score + ?,
+           total_kills = total_kills + ?,
+           total_matches = total_matches + 1,
+           highest_wave = GREATEST(highest_wave, ?),
+           l_coins = l_coins + ?
+       WHERE id = ?`,
+      [scoreGain, calc.totalKills, wave, calc.totalCoins, uid]
+    );
+  }
+
+  return {
+    duplicate: false,
+    coins_awarded: calc.totalCoins,
+    kill_coins: calc.killCoins,
+    win_bonus: calc.winBonus,
+    enemy_kills: calc.cleanEnemyKills,
+    client_match_id: clientMatchId,
+  };
+}
+
 const app = express();
 app.use(cors());
 app.use(express.json({ limit: '1mb' }));
@@ -72,8 +244,8 @@ async function getWeaponsCatalog(user = null) {
 async function getHistoryRows(userId = null, filter = 'ALL') {
   const upper = String(filter || 'ALL').toUpperCase();
   const params = [];
-  let sql = `SELECT id, room_code, mode_label, filter_key, title, blue_label, red_label,
-                    blue_score, red_score, outcome, player_details,
+  let sql = `SELECT id, client_match_id, room_code, mode_label, filter_key, title, blue_label, red_label,
+                    blue_score, red_score, outcome, coins_earned, enemy_kills_json, player_details,
                     UNIX_TIMESTAMP(created_at) * 1000 AS ts_ms
              FROM match_history WHERE 1=1`;
   if (upper !== 'ALL' && ['SOLO', '1V1', 'TEAM'].includes(upper)) {
@@ -88,6 +260,7 @@ async function getHistoryRows(userId = null, filter = 'ALL') {
   const [rows] = await pool.query(sql, params);
   return rows.map((r) => ({
     id: String(r.id),
+    client_match_id: r.client_match_id || '',
     room_code: r.room_code || '',
     mode_label: r.mode_label,
     filter_key: r.filter_key,
@@ -97,6 +270,8 @@ async function getHistoryRows(userId = null, filter = 'ALL') {
     blue_score: Number(r.blue_score),
     red_score: Number(r.red_score),
     outcome: r.outcome,
+    coins_earned: Number(r.coins_earned || 0),
+    enemy_kills: parseEnemyKillsJson(r.enemy_kills_json),
     player_details: r.player_details || '',
     timestamp_ms: Number(r.ts_ms),
   }));
@@ -173,10 +348,23 @@ async function fetchRoomPayload(roomId) {
         const filterKey = is1v1 ? '1V1' : 'TEAM';
         const outcome = winner === 'BLUE' ? 'VICTORY' : winner === 'RED' ? 'DEFEAT' : 'DRAW';
         await pool.query(
-          `INSERT INTO match_history
-            (room_code, mode_label, filter_key, title, blue_label, red_label, blue_score, red_score, outcome, player_details)
-           VALUES (?,?,?,?,?,?,?,?,?,?)`,
-          [roomId, modeLabel, filterKey, title, blueLabel, redLabel, blueScore, redScore, outcome, details]
+          `INSERT IGNORE INTO match_history
+            (client_match_id, room_code, mode_label, filter_key, title, blue_label, red_label, blue_score, red_score, outcome, coins_earned, player_details)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+          [
+            `room_${roomId}`,
+            roomId,
+            modeLabel,
+            filterKey,
+            title,
+            blueLabel,
+            redLabel,
+            blueScore,
+            redScore,
+            outcome,
+            winner ? (is1v1 ? COIN_RULES.one_vs_one_win : COIN_RULES.team_win) : 0,
+            details,
+          ]
         );
         await pool.query('UPDATE live_rooms SET history_saved=1 WHERE room_id=?', [roomId]);
       }
@@ -227,6 +415,7 @@ app.get('/api/health', async (_req, res) => {
       weapons_count: Number(w.cnt),
       users_count: Number(u.cnt),
       history_count: Number(h.cnt),
+      coin_rules: COIN_RULES,
     });
   } catch (err) {
     res.status(500).json({ ok: false, error: err.message });
@@ -345,7 +534,7 @@ app.get('/api/weapons', async (req, res) => {
     const user = await getUserByToken(extractToken(req));
     res.json({
       ok: true,
-      coin_rules: { solo_per_kill: 5, one_vs_one_per_kill: 10, team_per_kill: 20 },
+      coin_rules: COIN_RULES,
       user_coins: user ? Number(user.l_coins) : 0,
       weapons: await getWeaponsCatalog(user),
     });
@@ -432,48 +621,56 @@ app.post('/api/history', async (req, res) => {
     const user = await getUserByToken(token);
     const uid = user ? user.id : null;
 
-    const modeLabel = String(req.body.mode_label || 'SOLO').toUpperCase();
-    const rawFilter = String(req.body.filter_key || 'SOLO').toUpperCase();
-    const filterKey = ['SOLO', '1V1', 'TEAM'].includes(rawFilter) ? rawFilter : 'SOLO';
-    const title = String(req.body.title || 'MATCH');
-    const blueLabel = String(req.body.blue_label || 'YOU');
-    const redLabel = String(req.body.red_label || 'AI');
-    const blueScore = Number(req.body.blue_score || 0);
-    const redScore = Number(req.body.red_score || 0);
-    const outcome = String(req.body.outcome || 'PLAYED').toUpperCase();
-    const details = String(req.body.player_details || '');
-
-    await pool.query(
-      `INSERT INTO match_history
-        (mode_label, filter_key, title, blue_label, red_label, blue_score, red_score, outcome, player_details, user_id)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [modeLabel, filterKey, title, blueLabel, redLabel, blueScore, redScore, outcome, details, uid]
-    );
-
-    if (uid !== null) {
-      const killsGain = Math.max(0, Number(req.body.kills_gain || 0));
-      const perKillCoins = filterKey === 'TEAM' ? 20 : filterKey === '1V1' ? 10 : 5;
-      const computedCoins = killsGain * perKillCoins;
-      const coinsGain = Math.max(computedCoins, Number(req.body.coins_gain || 0));
-      const scoreGain = Math.max(0, Number(req.body.score_gain || 0));
-      const wave = Math.max(0, Number(req.body.wave_reached || 0));
-      await pool.query(
-        `UPDATE users
-         SET total_score = total_score + ?,
-             total_kills = total_kills + ?,
-             total_matches = total_matches + 1,
-             highest_wave = GREATEST(highest_wave, ?),
-             l_coins = l_coins + ?
-         WHERE id = ?`,
-        [scoreGain, killsGain, wave, coinsGain, uid]
-      );
-    }
-
+    const result = await recordMatchForUser(uid, req.body || {});
     const fresh = user ? await getUserByToken(token) : null;
     res.json({
       ok: true,
+      ...result,
+      coin_rules: COIN_RULES,
       user: fresh,
       history: await getHistoryRows(uid, 'ALL'),
+    });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+// 7B. OFFLINE-TO-ONLINE DEFERRED SYNC (idempotent batch sync for matches played hours earlier offline!)
+app.post('/api/sync/offline', async (req, res) => {
+  try {
+    const token = extractToken(req);
+    const user = await getUserByToken(token);
+    if (!user) return res.status(401).json({ ok: false, error: 'Sign in required to sync offline progress' });
+
+    const matches = Array.isArray(req.body.matches) ? req.body.matches.slice(0, 100) : [];
+    let syncedCount = 0;
+    let skippedDuplicates = 0;
+    let totalCoinsAdded = 0;
+    const syncedIds = [];
+
+    for (const m of matches) {
+      if (!m || typeof m !== 'object') continue;
+      const result = await recordMatchForUser(user.id, m);
+      if (result.client_match_id) syncedIds.push(result.client_match_id);
+      if (result.duplicate) {
+        skippedDuplicates++;
+      } else {
+        syncedCount++;
+        totalCoinsAdded += result.coins_awarded;
+      }
+    }
+
+    const fresh = await getUserByToken(token);
+    res.json({
+      ok: true,
+      synced_count: syncedCount,
+      skipped_duplicates: skippedDuplicates,
+      total_coins_added: totalCoinsAdded,
+      synced_client_match_ids: syncedIds,
+      coin_rules: COIN_RULES,
+      user: fresh,
+      unlocked_weapons: await getOwnedWeapons(user.id),
+      history: await getHistoryRows(user.id, 'ALL'),
     });
   } catch (err) {
     res.status(500).json({ ok: false, error: err.message });

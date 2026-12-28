@@ -129,6 +129,7 @@ async function initSchema() {
   await pool.query(`
     CREATE TABLE IF NOT EXISTS match_history (
       id INT AUTO_INCREMENT PRIMARY KEY,
+      client_match_id VARCHAR(80) NULL UNIQUE,
       room_code VARCHAR(16) NULL,
       mode_label VARCHAR(24) NOT NULL,
       filter_key ENUM('SOLO','1V1','TEAM') NOT NULL DEFAULT 'SOLO',
@@ -138,6 +139,8 @@ async function initSchema() {
       blue_score INT NOT NULL DEFAULT 0,
       red_score INT NOT NULL DEFAULT 0,
       outcome VARCHAR(16) NOT NULL DEFAULT 'PLAYED',
+      coins_earned INT NOT NULL DEFAULT 0,
+      enemy_kills_json TEXT NULL,
       player_details TEXT NULL,
       user_id INT NULL,
       created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -145,6 +148,19 @@ async function initSchema() {
       INDEX idx_mh_user (user_id)
     ) ENGINE=InnoDB
   `);
+
+  // Safe schema migrations for existing Railway / XAMPP databases
+  const [mhCols] = await pool.query(`SHOW COLUMNS FROM match_history`);
+  const colNames = new Set(mhCols.map((c) => c.Field));
+  if (!colNames.has('client_match_id')) {
+    await pool.query(`ALTER TABLE match_history ADD COLUMN client_match_id VARCHAR(80) NULL UNIQUE AFTER id`);
+  }
+  if (!colNames.has('coins_earned')) {
+    await pool.query(`ALTER TABLE match_history ADD COLUMN coins_earned INT NOT NULL DEFAULT 0 AFTER outcome`);
+  }
+  if (!colNames.has('enemy_kills_json')) {
+    await pool.query(`ALTER TABLE match_history ADD COLUMN enemy_kills_json TEXT NULL AFTER coins_earned`);
+  }
 
   await pool.query(`
     CREATE TABLE IF NOT EXISTS live_rooms (

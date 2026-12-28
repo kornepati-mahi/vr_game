@@ -61,6 +61,7 @@ CREATE TABLE IF NOT EXISTS `user_weapons` (
 
 CREATE TABLE IF NOT EXISTS `match_history` (
   `id` INT AUTO_INCREMENT PRIMARY KEY,
+  `client_match_id` VARCHAR(80) NULL UNIQUE,
   `room_code` VARCHAR(16) NULL,
   `mode_label` VARCHAR(24) NOT NULL,
   `filter_key` ENUM('SOLO','1V1','TEAM') NOT NULL DEFAULT 'SOLO',
@@ -70,6 +71,8 @@ CREATE TABLE IF NOT EXISTS `match_history` (
   `blue_score` INT NOT NULL DEFAULT 0,
   `red_score` INT NOT NULL DEFAULT 0,
   `outcome` VARCHAR(16) NOT NULL DEFAULT 'PLAYED',
+  `coins_earned` INT NOT NULL DEFAULT 0,
+  `enemy_kills_json` TEXT NULL,
   `player_details` TEXT NULL,
   `user_id` INT NULL,
   `created_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
