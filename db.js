@@ -71,7 +71,7 @@ async function initSchema() {
       password_hash VARCHAR(255) NOT NULL,
       auth_token VARCHAR(64) NULL UNIQUE,
       display_name VARCHAR(32) NOT NULL,
-      l_coins INT NOT NULL DEFAULT 250,
+      l_coins INT NOT NULL DEFAULT 0,
       total_score INT NOT NULL DEFAULT 0,
       total_kills INT NOT NULL DEFAULT 0,
       total_matches INT NOT NULL DEFAULT 0,
@@ -82,6 +82,7 @@ async function initSchema() {
       created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
     ) ENGINE=InnoDB
   `);
+  await pool.query(`ALTER TABLE users MODIFY COLUMN l_coins INT NOT NULL DEFAULT 0`);
 
   await pool.query(`
     CREATE TABLE IF NOT EXISTS weapons (

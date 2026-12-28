@@ -11,7 +11,7 @@ CREATE TABLE IF NOT EXISTS `users` (
   `password_hash` VARCHAR(255) NOT NULL,
   `auth_token` VARCHAR(64) NULL UNIQUE,
   `display_name` VARCHAR(32) NOT NULL,
-  `l_coins` INT NOT NULL DEFAULT 250,
+  `l_coins` INT NOT NULL DEFAULT 0,
   `total_score` INT NOT NULL DEFAULT 0,
   `total_kills` INT NOT NULL DEFAULT 0,
   `total_matches` INT NOT NULL DEFAULT 0,
