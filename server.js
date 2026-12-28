@@ -299,18 +299,7 @@ async function fetchRoomPayload(roomId) {
     [roomId]
   );
 
-  // Auto-respawn eliminated players at 100 HP after 2.5s cooldown
-  for (const p of pRows) {
-    if (Number(p.hp) <= 0 && Number(p.respawn_at_ms || 0) > 0 && now >= Number(p.respawn_at_ms)) {
-      await pool.query(
-        'UPDATE live_room_players SET hp=100, respawn_at_ms=0 WHERE id=?',
-        [p.id]
-      );
-      p.hp = 100;
-      p.respawn_at_ms = 0;
-    }
-  }
-
+  // Keep eliminated players at 0 HP until the match ends (NO auto-respawn loop!)
   let blueScore = 0;
   let redScore = 0;
   const players = pRows.map((p) => {
@@ -340,9 +329,31 @@ async function fetchRoomPayload(roomId) {
   let matchLeft = Number(room.duration_sec);
   if (room.status === 'IN_MATCH') {
     matchLeft = Math.max(0, Math.ceil((Number(room.match_ends_ms) - now) / 1000));
-    if (matchLeft === 0 || blueScore >= Number(room.target_score) || redScore >= Number(room.target_score)) {
-      const winner = blueScore > redScore ? 'BLUE' : redScore > blueScore ? 'RED' : '';
-      const msg = winner === 'BLUE' ? 'BLUE WINS!' : winner === 'RED' ? 'RED WINS!' : 'DRAW MATCH!';
+    const bluePlayersAll = players.filter((x) => x.team === 'BLUE');
+    const redPlayersAll = players.filter((x) => x.team === 'RED');
+    const blueAlive = bluePlayersAll.filter((x) => x.hp > 0).length;
+    const redAlive = redPlayersAll.filter((x) => x.hp > 0).length;
+    const blueWiped = bluePlayersAll.length > 0 && blueAlive === 0;
+    const redWiped = redPlayersAll.length > 0 && redAlive === 0;
+
+    if (blueWiped || redWiped || matchLeft === 0 || blueScore >= Number(room.target_score) || redScore >= Number(room.target_score)) {
+      const winner = redWiped
+        ? 'BLUE'
+        : blueWiped
+          ? 'RED'
+          : blueScore > redScore
+            ? 'BLUE'
+            : redScore > blueScore
+              ? 'RED'
+              : '';
+      const is1v1Room = room.kind === 'ONE_VS_ONE';
+      const winnerName =
+        winner === 'BLUE'
+          ? (is1v1Room ? (bluePlayersAll[0]?.name || 'BLUE') : 'BLUE SQUAD')
+          : winner === 'RED'
+            ? (is1v1Room ? (redPlayersAll[0]?.name || 'RED') : 'RED SQUAD')
+            : '';
+      const msg = winner ? `${winnerName} WINS!` : 'DRAW MATCH!';
       await pool.query(
         `UPDATE live_rooms SET status='FINISHED', winner_side=?, status_message=? WHERE room_id=?`,
         [winner, msg, roomId]
@@ -868,10 +879,9 @@ app.post('/api/rooms/:roomId/action', async (req, res) => {
         ) {
           const newHp = Math.max(0, Number(victim.hp) - dmg);
           if (newHp === 0) {
-            const respawnAt = now + 2500;
             await pool.query(
-              'UPDATE live_room_players SET hp=0, deaths=deaths+1, respawn_at_ms=?, last_hit_ms=?, last_hit_by=? WHERE id=?',
-              [respawnAt, now, attacker.name, victim.id]
+              'UPDATE live_room_players SET hp=0, deaths=deaths+1, respawn_at_ms=0, last_hit_ms=?, last_hit_by=? WHERE id=?',
+              [now, attacker.name, victim.id]
             );
             await pool.query(
               'UPDATE live_room_players SET kills=kills+1, score=score+100 WHERE id=?',
