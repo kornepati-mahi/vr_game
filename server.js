@@ -684,7 +684,7 @@ app.post('/api/rooms/create', async (req, res) => {
     const rawKind = String(req.body.kind || 'ONE_VS_ONE').toUpperCase();
     const kind = rawKind === 'TEAM_3V3' ? 'TEAM_3V3' : 'ONE_VS_ONE';
     const playerId = String(req.body.player_id || `host_${crypto.randomBytes(4).toString('hex')}`);
-    const name = String(req.body.name || user?.display_name || 'MAHI').trim().toUpperCase().slice(0, 14);
+    const name = String(req.body.name || user?.display_name || 'PLAYER').trim().toUpperCase().slice(0, 14);
     const weaponId = String(req.body.weapon_id || 'viper');
 
     const roomId = randomCode(4);
@@ -694,7 +694,7 @@ app.post('/api/rooms/create', async (req, res) => {
     const target = kind === 'ONE_VS_ONE' ? 1500 : 3000;
     const msg =
       kind === 'ONE_VS_ONE'
-        ? `Share code ${redCode} so your opponent can join!`
+        ? `Waiting for opponent · ${redCode}`
         : `Blue: ${blueCode} · Red: ${redCode}`;
 
     await pool.query(
@@ -723,7 +723,7 @@ app.post('/api/rooms/join', async (req, res) => {
     const user = await getUserByToken(extractToken(req));
     const code = String(req.body.code || '').trim().toUpperCase().replace(/[-\s]/g, '');
     const playerId = String(req.body.player_id || `p_${crypto.randomBytes(4).toString('hex')}`);
-    const name = String(req.body.name || user?.display_name || 'RAVI').trim().toUpperCase().slice(0, 14);
+    const name = String(req.body.name || user?.display_name || 'OPPONENT').trim().toUpperCase().slice(0, 14);
     const weaponId = String(req.body.weapon_id || 'viper');
 
     const [rRows] = await pool.query(
@@ -795,7 +795,7 @@ app.post('/api/rooms/:roomId/action', async (req, res) => {
     } else if (op === 'add_bot' || op === 'fill_bots') {
       const teams = op === 'fill_bots' ? ['BLUE', 'RED'] : [String(req.body.team || 'RED').toUpperCase()];
       const blueNames = ['KAI', 'ARYA', 'NOVA'];
-      const redNames = ['RAVI', 'VIKRAM', 'ZARA'];
+      const redNames = ['AXEL', 'VIKRAM', 'ZARA'];
       for (const t of teams) {
         if (!['BLUE', 'RED'].includes(t)) continue;
         const [[c]] = await pool.query('SELECT COUNT(*) AS cnt FROM live_room_players WHERE room_id=? AND team=?', [
